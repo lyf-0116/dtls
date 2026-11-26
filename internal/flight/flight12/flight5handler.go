@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/x509"
 	"slices"
 
 	dtlsconfig "github.com/pion/dtls/v4/internal/config"
@@ -294,23 +293,8 @@ func verifyServerKeyExchangeCertificate(state *dtlsstate.State12, cfg *dtlsconfi
 		return &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
 	}
 
-	var chains [][]*x509.Certificate
-	if !cfg.InsecureSkipVerify {
-		certAlgs := cfg.LocalCertSignatureSchemes
-		if len(certAlgs) == 0 {
-			certAlgs = cfg.LocalSignatureSchemes
-		}
-		chains, err = dtlscrypto.VerifyServerCert(
-			state.PeerCertificates, cfg.RootCAs, cfg.ServerName, certAlgs,
-		)
-		if err != nil {
-			return &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
-		}
-	}
-	if cfg.VerifyPeerCertificate != nil {
-		if err = cfg.VerifyPeerCertificate(state.PeerCertificates, chains); err != nil {
-			return &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
-		}
+	if dtlsAlert, verifyErr := verifyPeerIdentity(serverCertificate, state, cfg); verifyErr != nil {
+		return dtlsAlert, verifyErr
 	}
 
 	return nil, nil //nolint:nilnil

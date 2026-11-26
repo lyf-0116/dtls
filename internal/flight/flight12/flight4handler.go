@@ -10,7 +10,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/x509"
 	"slices"
 
 	dtlsconfig "github.com/pion/dtls/v4/internal/config"
@@ -197,26 +196,9 @@ func verifyClientCertificateMessage(state *dtlsstate.State12, cache *dtlsflight.
 		return false, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
 	}
 
-	var chains [][]*x509.Certificate
-	var err error
-	var verified bool
-	if cfg.ClientAuth >= dtlsconfig.VerifyClientCertIfGiven {
-		// Use cert-specific algorithms if present, otherwise fall back to signature_algorithms per RFC 8446
-		certAlgs := cfg.LocalCertSignatureSchemes
-		if len(certAlgs) == 0 {
-			certAlgs = cfg.LocalSignatureSchemes
-		}
-		if chains, err = dtlscrypto.VerifyClientCert(state.PeerCertificates, cfg.ClientCAs, certAlgs); err != nil {
-			return false, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
-		}
-		verified = true
+	if dtlsAlert, verifyErr := verifyPeerIdentity(clientCertificate, state, cfg); verifyErr != nil {
+		return false, dtlsAlert, verifyErr
 	}
-	if cfg.VerifyPeerCertificate != nil {
-		if err := cfg.VerifyPeerCertificate(state.PeerCertificates, chains); err != nil {
-			return false, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
-		}
-	}
-	state.PeerCertificatesVerified = verified
 
 	return true, nil, nil
 }
