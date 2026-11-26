@@ -193,6 +193,14 @@ func (c handshakeConn) SessionKey() []byte {
 	return c.conn.sessionKey()
 }
 
+func (c handshakeConn) LocalAddr() net.Addr {
+	return c.conn.LocalAddr()
+}
+
+func (c handshakeConn) RemoteAddr() net.Addr {
+	return c.conn.RemoteAddr()
+}
+
 func adaptFlightConn(conn *Conn) dtlsflight.Conn {
 	if conn == nil {
 		return nil

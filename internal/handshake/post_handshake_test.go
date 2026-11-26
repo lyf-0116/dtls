@@ -6,7 +6,9 @@ package dtlshandshake
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"math"
+	"net"
 	"testing"
 	"time"
 
@@ -465,6 +467,7 @@ func TestPrepareNewSessionTicket(t *testing.T) {
 	for _, isClient := range []bool{false, true} {
 		post.state = newPostHandshakeKeyUpdateTestState(t, isClient)
 		post.state.KeySchedule.ResumptionMasterSecret = make([]byte, 32)
+		post.cfg.MTU = 1200
 		var cached dtlsstate.SessionTicket
 		post.cfg.SetSessionTicket = func(_, _, _, _ []byte, ticket dtlsstate.SessionTicket) error {
 			cached = ticket
@@ -475,9 +478,15 @@ func TestPrepareNewSessionTicket(t *testing.T) {
 		require.NoError(t, err)
 		var received handshake.MessageNewSessionTicket
 		require.NoError(t, received.Unmarshal(wire))
-		require.NoError(t, post.storeSessionTicket(received.Ticket, &received))
+		conn := &flightTestConn{
+			localAddr:  &net.UDPAddr{IP: net.ParseIP("198.51.100.1"), Port: 4444},
+			remoteAddr: &net.UDPAddr{IP: net.ParseIP("198.51.100.2"), Port: 5555},
+		}
+		require.NoError(t, post.storeSessionTicket(conn, received.Ticket, &received))
 		assert.Equal(t, uint32(4096), cached.MaxEarlyDataSize)
-		require.NoError(t, post.storeSessionTicket(firstMessage.Ticket, firstMessage))
+		require.Len(t, cached.ClientBinding, sha256.Size)
+		require.Len(t, cached.TransportBinding, sha256.Size)
+		require.NoError(t, post.storeSessionTicket(conn, firstMessage.Ticket, firstMessage))
 		assert.Zero(t, cached.MaxEarlyDataSize)
 	}
 }

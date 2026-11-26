@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"hash"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -161,6 +162,9 @@ func (c *flight13QueuedPacketConn) HandleQueuedPackets(ctx context.Context) erro
 func (c *flight13QueuedPacketConn) SessionKey() []byte {
 	return nil
 }
+
+func (c *flight13QueuedPacketConn) LocalAddr() net.Addr  { return nil }
+func (c *flight13QueuedPacketConn) RemoteAddr() net.Addr { return nil }
 
 func flight13GenerateForTest(testingT require.TestingT, flight dtlsflight13.Flight, flightCtx *handshakeTestContext13) ([]*dtlsflight.Outbound, *alert.Alert, error) {
 	if helper, ok := testingT.(interface{ Helper() }); ok {

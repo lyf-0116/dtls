@@ -183,15 +183,80 @@ func clientPSKs(cfg *dtlsconfig.HandshakeConfig, hello *handshake.MessageClientH
 	if cfg.GetSessionTicket == nil {
 		return psks, nil
 	}
-	psk, err := cfg.GetSessionTicket(conn.SessionKey(), cfg.ServerName)
-	if err != nil || psk == nil {
+	bindingIdentity := clientBindingIdentity(conn)
+	psk, err := cfg.GetSessionTicket(conn.SessionKey(), cfg.ServerName, bindingIdentity)
+	if err != nil {
+		if reportTicketRejection(cfg, err) {
+			return psks, nil
+		}
+
 		return psks, err
+	}
+	if psk == nil {
+		return psks, nil
+	}
+	if err := ticketBindingError(cfg, psk, bindingIdentity); err != nil {
+		reportTicketRejection(cfg, err)
+
+		return psks, nil
 	}
 	if !usableClientTicket(cfg, hello, psk) {
 		return psks, nil
 	}
 
 	return append([]dtlsstate.PSK{*psk}, psks...), nil
+}
+
+// clientBindingIdentity returns the endpoint identity a client records in its
+// own tickets: the local transport address used for the original connection.
+func clientBindingIdentity(conn dtlsflight.Conn) []byte {
+	addrConn, ok := conn.(dtlsflight.AddrConn)
+	if !ok || addrConn.LocalAddr() == nil {
+		return nil
+	}
+
+	return []byte(addrConn.LocalAddr().String())
+}
+
+// serverBindingIdentity returns the endpoint identity a server records when
+// issuing a ticket: the remote transport address of the authenticated client.
+func serverBindingIdentity(conn dtlsflight.Conn) []byte {
+	addrConn, ok := conn.(dtlsflight.AddrConn)
+	if !ok || addrConn.RemoteAddr() == nil {
+		return nil
+	}
+
+	return []byte(addrConn.RemoteAddr().String())
+}
+
+func reportTicketRejection(cfg *dtlsconfig.HandshakeConfig, err error) bool {
+	return cfg.ReportTicketRejection(err)
+}
+
+// ticketBindingError enforces the client-identity and transport binding.
+// Legacy tickets without a binding remain usable unless RequireTicketBinding
+// is set; bound tickets must match the peer presenting them.
+func ticketBindingError(cfg *dtlsconfig.HandshakeConfig, psk *dtlsstate.PSK, identity []byte) error {
+	if len(psk.ClientBinding) == 0 {
+		if cfg.RequireTicketBinding {
+			return dtlserrors.ErrSessionTicketBindingRequired
+		}
+
+		return nil
+	}
+
+	digest := dtlsstate.ClientBindingDigest(identity)
+	if len(identity) == 0 || !bytes.Equal(psk.ClientBinding, digest[:]) {
+		return dtlserrors.ErrSessionTicketBindingMismatch
+	}
+	if len(psk.TransportBinding) != 0 {
+		transport := dtlsstate.TransportBindingDigest(identity, cfg.MTU)
+		if !bytes.Equal(psk.TransportBinding, transport[:]) {
+			return dtlserrors.ErrSessionTicketBindingMismatch
+		}
+	}
+
+	return nil
 }
 
 func usableClientTicket(cfg *dtlsconfig.HandshakeConfig, hello *handshake.MessageClientHello, psk *dtlsstate.PSK) bool {
@@ -366,17 +431,35 @@ func (c *handshakeContext) selectSessionTicket(hello *handshake.MessageClientHel
 	if len(offer.Identities) > c.cfg.PSKIdentityLimit {
 		return 0, nil, dtlserrors.ErrTooManyPSKIdentities
 	}
+	bindingIdentity := c.bindingIdentity()
 	for i, identity := range offer.Identities {
-		psk, err := c.cfg.GetSessionTicket(identity.Identity, c.state.ServerName)
+		psk, err := c.cfg.GetSessionTicket(identity.Identity, c.state.ServerName, bindingIdentity)
 		if err != nil {
+			if reportTicketRejection(c.cfg, err) {
+				continue
+			}
+
 			return 0, nil, err
 		}
-		if psk != nil && bytes.Equal(psk.Identity, identity.Identity) && c.pskCipherSuite(hello, psk.Hash) != nil {
-			return i, psk, nil
+		if psk == nil || !bytes.Equal(psk.Identity, identity.Identity) || c.pskCipherSuite(hello, psk.Hash) == nil {
+			continue
 		}
+		if err := ticketBindingError(c.cfg, psk, bindingIdentity); err != nil {
+			reportTicketRejection(c.cfg, err)
+
+			continue
+		}
+
+		return i, psk, nil
 	}
 
 	return 0, nil, nil
+}
+
+// bindingIdentity returns the peer identity recorded in a ticket. Servers
+// bind tickets to the client's remote transport address.
+func (c *handshakeContext) bindingIdentity() []byte {
+	return serverBindingIdentity(c.bindingConn)
 }
 
 func (c *handshakeContext) pskFallback() error {

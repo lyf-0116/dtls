@@ -362,6 +362,9 @@ type flightTestConn struct {
 
 	otherEndCache *dtlsflight.Cache
 	otherEndRecv  chan dtlshandshake.RecvHandshakeState
+
+	localAddr  net.Addr
+	remoteAddr net.Addr
 }
 
 func (c *flightTestConn) RecvHandshake() <-chan dtlshandshake.RecvHandshakeState {
@@ -435,6 +438,9 @@ func (c *flightTestConn) HandleQueuedPackets(context.Context) error {
 func (c *flightTestConn) SessionKey() []byte {
 	return nil
 }
+
+func (c *flightTestConn) LocalAddr() net.Addr  { return c.localAddr }
+func (c *flightTestConn) RemoteAddr() net.Addr { return c.remoteAddr }
 
 const keyLogEarlyData = "early"
 

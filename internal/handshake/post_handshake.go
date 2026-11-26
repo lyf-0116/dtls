@@ -780,7 +780,7 @@ func (p *postHandshake) handleNewSessionTicket(ctx context.Context, conn Conn, m
 	}
 
 	if message.TicketLifetime != 0 && p.cfg.SetSessionTicket != nil && p.state.RemoteCertificateRequest == nil {
-		if err := p.storeSessionTicket(conn.SessionKey(), message); err != nil {
+		if err := p.storeSessionTicket(conn, conn.SessionKey(), message); err != nil {
 			return err
 		}
 	}
@@ -800,14 +800,14 @@ func (p *postHandshake) startNewSessionTicket(ctx context.Context, conn Conn, is
 	}
 
 	message := flight.Packets[0].Content.(*handshake.Handshake).Message.(*handshake.MessageNewSessionTicket) //nolint:forcetypeassert // constructed by prepareNewSessionTicket.
-	if err := p.storeSessionTicket(message.Ticket, message); err != nil {
+	if err := p.storeSessionTicket(conn, message.Ticket, message); err != nil {
 		return err
 	}
 
 	return p.startFlight(ctx, conn, flight)
 }
 
-func (p *postHandshake) storeSessionTicket(key []byte, message *handshake.MessageNewSessionTicket) error {
+func (p *postHandshake) storeSessionTicket(conn Conn, key []byte, message *handshake.MessageNewSessionTicket) error {
 	if p.state.CipherSuite == nil {
 		return dtlserrors.ErrCipherSuiteNotSet
 	}
@@ -828,6 +828,15 @@ func (p *postHandshake) storeSessionTicket(key []byte, message *handshake.Messag
 		}
 	}
 
+	clientIdentity := ticketBindingIdentity(conn, p.state.IsClient)
+	var clientBinding, transportBinding []byte
+	if len(clientIdentity) != 0 {
+		digest := dtlsstate.ClientBindingDigest(clientIdentity)
+		clientBinding = digest[:]
+		transport := dtlsstate.TransportBindingDigest(clientIdentity, p.cfg.MTU)
+		transportBinding = transport[:]
+	}
+
 	return p.cfg.SetSessionTicket(bytes.Clone(key), bytes.Clone(message.Ticket), secret, bytes.Clone(p.state.IdentityHint), dtlsstate.SessionTicket{
 		MaxEarlyDataSize:   maxEarlyDataSize,
 		NegotiatedProtocol: p.state.NegotiatedProtocol,
@@ -835,7 +844,31 @@ func (p *postHandshake) storeSessionTicket(key []byte, message *handshake.Messag
 		AgeAdd: message.TicketAgeAdd, Nonce: bytes.Clone(message.TicketNonce),
 		CreatedAt: time.Now(), ServerName: serverName,
 		PeerCertificates: util.CloneByteSlices(p.state.PeerCertificates),
+		ClientBinding:    clientBinding,
+		TransportBinding: transportBinding,
 	})
+}
+
+// ticketBindingIdentity returns the identity recorded in a newly issued
+// ticket. A server binds to the client's remote transport address; a client
+// binds to its own local transport address, matching the verification side.
+func ticketBindingIdentity(conn Conn, isClient bool) []byte {
+	addrConn, ok := conn.(dtlsflight.AddrConn)
+	if !ok {
+		return nil
+	}
+	if isClient {
+		if addrConn.LocalAddr() == nil {
+			return nil
+		}
+
+		return []byte(addrConn.LocalAddr().String())
+	}
+	if addrConn.RemoteAddr() == nil {
+		return nil
+	}
+
+	return []byte(addrConn.RemoteAddr().String())
 }
 
 func (p *postHandshake) startKeyUpdate(

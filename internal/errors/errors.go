@@ -270,6 +270,9 @@ var (
 	ErrInvalidConnectionIDUsage            = stderrors.New("invalid connection ID usage")
 	ErrTicketNonceTooLong                  = stderrors.New("ticket nonce must not be longer than 255 bytes")
 	ErrInvalidTicketLength                 = stderrors.New("ticket must be between 1 and 65535 bytes")
+	ErrSessionTicketExpired                = stderrors.New("session ticket has expired")
+	ErrSessionTicketBindingMismatch        = stderrors.New("session ticket client binding does not match the peer")
+	ErrSessionTicketBindingRequired        = stderrors.New("client binding required but session ticket has no binding metadata")
 
 	ErrInvalidPacketLength        = stderrors.New("packet length and declared length do not match")
 	ErrInvalidProtectionInput     = stderrors.New("invalid record protection input")

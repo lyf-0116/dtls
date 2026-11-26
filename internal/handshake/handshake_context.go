@@ -21,10 +21,11 @@ import (
 // handshakeContext groups the DTLS 1.3 state that must move together while
 // flights are generated, committed, and parsed.
 type handshakeContext struct {
-	state      *dtlsstate.State13
-	cache      *dtlsflight.Cache
-	cfg        *dtlsconfig.HandshakeConfig
-	transcript *Transcript
+	state       *dtlsstate.State13
+	cache       *dtlsflight.Cache
+	cfg         *dtlsconfig.HandshakeConfig
+	transcript  *Transcript
+	bindingConn dtlsflight.Conn
 }
 
 func (c *handshakeContext) seedInitialFlights(flights []*dtlsflight.Outbound, retransmit bool) error {
@@ -86,6 +87,7 @@ func (c *handshakeContext) rejectECH(ctx context.Context, conn Conn) error {
 }
 
 func (c *handshakeContext) parseReceivedFlight(ctx context.Context, conn Conn, currentFlight dtlsflight13.Flight) (dtlsflight13.Flight, error) {
+	c.bindingConn = conn
 	nextFlight, dtlsAlert, err, ok := dtlsflight13.Parse(ctx, currentFlight, conn, c.parseDependencies())
 	c.flushPendingEarlyKeyLog()
 	if !ok {
@@ -149,6 +151,7 @@ func (c *handshakeContext) parseDependencies() dtlsflight13.ParseDependencies {
 		State:  c.state,
 		Cache:  c.cache,
 		Config: c.cfg,
+		Conn:   c.bindingConn,
 		Hooks: dtlsflight13.ParseHooks{
 			InboundHandshake: c.appendInboundHandshake,
 			ProtectedHandshake: func(cipherSuite dtlsconfig.CipherSuite, items []dtlsflight.DecodedHandshakeCacheItem) error {

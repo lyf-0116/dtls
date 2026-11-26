@@ -64,12 +64,16 @@ func Clone13ForVerification(state *State13, peerCertificates [][]byte) *State13 
 	for i := range psks {
 		if psks[i].Ticket != nil {
 			ticket := *psks[i].Ticket
+			ticket.ClientBinding = bytes.Clone(ticket.ClientBinding)
+			ticket.TransportBinding = bytes.Clone(ticket.TransportBinding)
 			psks[i].Ticket = &ticket
 		}
 		psks[i].Identity = bytes.Clone(psks[i].Identity)
 		psks[i].IdentityHint = bytes.Clone(psks[i].IdentityHint)
 		psks[i].Secret = bytes.Clone(psks[i].Secret)
 		psks[i].PeerCertificates = util.CloneByteSlices(psks[i].PeerCertificates)
+		psks[i].ClientBinding = bytes.Clone(psks[i].ClientBinding)
+		psks[i].TransportBinding = bytes.Clone(psks[i].TransportBinding)
 	}
 
 	return &State13{

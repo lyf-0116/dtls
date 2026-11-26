@@ -6,6 +6,7 @@ package flight
 import (
 	"context"
 	"crypto"
+	"net"
 
 	"github.com/pion/dtls/v4/pkg/protocol"
 	"github.com/pion/dtls/v4/pkg/protocol/handshake"
@@ -14,6 +15,14 @@ import (
 type Conn interface {
 	HandleQueuedPackets(context.Context) error
 	SessionKey() []byte
+}
+
+// AddrConn optionally exposes transport endpoints for ticket binding. It is
+// kept separate from Conn so existing in-memory and detached transports that
+// do not carry addresses remain usable without synthetic identities.
+type AddrConn interface {
+	LocalAddr() net.Addr
+	RemoteAddr() net.Addr
 }
 
 // Protection describes the protection required for an outbound

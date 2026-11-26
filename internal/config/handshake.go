@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net"
@@ -45,6 +46,35 @@ const (
 	VerifyClientCertIfGiven
 	RequireAndVerifyClientCert
 )
+
+// TicketRejectionReason classifies why an offered session ticket could not be
+// used for resumption.
+type TicketRejectionReason uint8
+
+const (
+	// TicketRejectedExpired means the ticket exceeded its advertised lifetime.
+	TicketRejectedExpired TicketRejectionReason = iota
+	// TicketRejectedBindingMismatch means the client-identity or transport
+	// binding did not match the peer presenting the ticket.
+	TicketRejectedBindingMismatch
+	// TicketRejectedBindingRequired means a legacy ticket without binding
+	// metadata was presented while binding is required.
+	TicketRejectedBindingRequired
+)
+
+// TicketRejectionForError classifies a ticket lookup failure.
+func TicketRejectionForError(err error) (TicketRejectionReason, bool) {
+	switch {
+	case stderrors.Is(err, dtlserrors.ErrSessionTicketExpired):
+		return TicketRejectedExpired, true
+	case stderrors.Is(err, dtlserrors.ErrSessionTicketBindingMismatch):
+		return TicketRejectedBindingMismatch, true
+	case stderrors.Is(err, dtlserrors.ErrSessionTicketBindingRequired):
+		return TicketRejectedBindingRequired, true
+	default:
+		return 0, false
+	}
+}
 
 type ExtendedMasterSecretType int
 
@@ -136,32 +166,42 @@ type HandshakeConfig struct {
 	ECHRejectionVerify func(internalstate.Active) error
 	PSKIdentityLimit   int
 	// SelectPSK returns the selected offer index, key, and hash, or a nil key if none match.
-	SelectPSK                     func(identities [][]byte) (index int, key []byte, hash crypto.Hash, err error)
-	GetPSKs                       func() ([]internalstate.PSK, error)
-	LocalPSKCallback              func([]byte) ([]byte, error)
-	LocalPSKIdentityHint          []byte
-	LocalCipherSuites             []CipherSuite
-	LocalSignatureSchemes         []signaturehash.Algorithm
-	LocalCertSignatureSchemes     []signaturehash.Algorithm
-	ExtendedMasterSecret          ExtendedMasterSecretType
-	LocalSRTPProtectionProfiles   []SRTPProtectionProfile
-	LocalSRTPMasterKeyIdentifier  []byte
-	ServerName                    string
-	SupportedProtocols            []string
-	ClientAuth                    ClientAuthType
-	LocalCertificates             []tls.Certificate
-	InsecureSkipVerify            bool
-	VerifyPeerCertificate         func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error
-	VerifyConnection              func(internalstate.Active) error
-	HasSessionStore               bool
-	MaxEarlyDataSize              uint32
-	EnableEarlyData               bool
-	ClaimEarlyData                func(ticket []byte, expiresAt time.Time) (bool, error)
-	GetSession                    func(key []byte) (internalstate.Session, error)
-	SetSession                    func(key []byte, session internalstate.Session) error
-	SetSessionTicket              func(key, id, secret, identity []byte, ticket internalstate.SessionTicket) error
-	GetSessionTicket              func(key []byte, serverName string) (*internalstate.PSK, error)
-	DelSession                    func(key []byte) error
+	SelectPSK                    func(identities [][]byte) (index int, key []byte, hash crypto.Hash, err error)
+	GetPSKs                      func() ([]internalstate.PSK, error)
+	LocalPSKCallback             func([]byte) ([]byte, error)
+	LocalPSKIdentityHint         []byte
+	LocalCipherSuites            []CipherSuite
+	LocalSignatureSchemes        []signaturehash.Algorithm
+	LocalCertSignatureSchemes    []signaturehash.Algorithm
+	ExtendedMasterSecret         ExtendedMasterSecretType
+	LocalSRTPProtectionProfiles  []SRTPProtectionProfile
+	LocalSRTPMasterKeyIdentifier []byte
+	ServerName                   string
+	SupportedProtocols           []string
+	ClientAuth                   ClientAuthType
+	LocalCertificates            []tls.Certificate
+	InsecureSkipVerify           bool
+	VerifyPeerCertificate        func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error
+	VerifyConnection             func(internalstate.Active) error
+	HasSessionStore              bool
+	MaxEarlyDataSize             uint32
+	EnableEarlyData              bool
+	ClaimEarlyData               func(ticket []byte, expiresAt time.Time) (bool, error)
+	GetSession                   func(key []byte) (internalstate.Session, error)
+	SetSession                   func(key []byte, session internalstate.Session) error
+	SetSessionTicket             func(key, id, secret, identity []byte, ticket internalstate.SessionTicket) error
+	GetSessionTicket             func(key []byte, serverName string, clientIdentity []byte) (*internalstate.PSK, error)
+	DelSession                   func(key []byte) error
+	// RequireTicketBinding rejects legacy tickets without client-identity
+	// binding and forces a full handshake for clients that still present them.
+	RequireTicketBinding bool
+	// OnTicketRejected reports why an offered ticket could not resume a
+	// connection, allowing callers to distinguish expiry from identity
+	// mismatch or an unbound legacy ticket. A nil callback disables the
+	// notification.
+	OnTicketRejected func(reason TicketRejectionReason, err error)
+	// MTU is the local transport MTU bound into server-issued tickets.
+	MTU                           int
 	RootCAs                       *x509.CertPool
 	ClientCAs                     *x509.CertPool
 	InitialRetransmitInterval     time.Duration
@@ -351,6 +391,26 @@ func (c *HandshakeConfig) GetClientCertificate(cri *CertificateRequestInfo) (*tl
 // SendServerName omits IP literals from SNI while retaining them for verification.
 func (c *HandshakeConfig) SendServerName() bool {
 	return len(c.ServerName) > 0 && net.ParseIP(c.ServerName) == nil
+}
+
+// NotifyTicketRejection reports a rejected session ticket through the
+// configured callback. A nil callback keeps rejection silent, matching the
+// cache-miss behavior of stores without observability configured.
+func (c *HandshakeConfig) NotifyTicketRejection(reason TicketRejectionReason, err error) {
+	if c.OnTicketRejected != nil {
+		c.OnTicketRejected(reason, err)
+	}
+}
+
+// ReportTicketRejection reports err when it is a recognized ticket rejection.
+func (c *HandshakeConfig) ReportTicketRejection(err error) bool {
+	reason, ok := TicketRejectionForError(err)
+	if !ok {
+		return false
+	}
+	c.NotifyTicketRejection(reason, err)
+
+	return true
 }
 
 func FilterCipherSuitesForCertificate(

@@ -76,6 +76,7 @@ type ParseDependencies struct {
 	State  *dtlsstate.State13
 	Cache  *dtlsflight.Cache
 	Config *dtlsconfig.HandshakeConfig
+	Conn   dtlsflight.Conn
 	Hooks  ParseHooks
 }
 
@@ -96,6 +97,7 @@ type handshakeContext struct {
 	state                                *dtlsstate.State13
 	cache                                *dtlsflight.Cache
 	cfg                                  *dtlsconfig.HandshakeConfig
+	bindingConn                          dtlsflight.Conn
 	inboundHandshakeHandler              InboundHandshakeHandler
 	protectedHandshakeHandler            ProtectedHandshakeHandler
 	handshakeTrafficSecretDeriver        HandshakeTrafficSecretDeriver
@@ -135,6 +137,7 @@ func newHandshakeContext(dependencies ParseDependencies) *handshakeContext {
 		state:                                dependencies.State,
 		cache:                                dependencies.Cache,
 		cfg:                                  dependencies.Config,
+		bindingConn:                          dependencies.Conn,
 		inboundHandshakeHandler:              dependencies.Hooks.InboundHandshake,
 		protectedHandshakeHandler:            dependencies.Hooks.ProtectedHandshake,
 		handshakeTrafficSecretDeriver:        dependencies.Hooks.HandshakeTrafficSecretDeriver,
@@ -261,6 +264,7 @@ func Parse(ctx context.Context, f Flight, conn dtlsflight.Conn, dependencies Par
 		return 0, nil, nil, false
 	}
 
+	dependencies.Conn = conn
 	nextFlight, dtlsAlert, err := parse(ctx, conn, newHandshakeContext(dependencies))
 	if dtlsAlert == nil && err != nil {
 		errors.As(err, &dtlsAlert)

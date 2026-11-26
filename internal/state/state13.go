@@ -6,6 +6,8 @@ package state
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
+	"encoding/binary"
 	"maps"
 	"sync"
 	"time"
@@ -31,6 +33,12 @@ type PSK struct {
 	External            bool
 	ObfuscatedTicketAge uint32
 	PeerCertificates    [][]byte
+	// ClientBinding retains the ticket's client-identity digest. Nil marks a
+	// legacy ticket without binding metadata.
+	ClientBinding []byte
+	// TransportBinding retains a digest of the client identity and the
+	// transport MTU captured when the ticket was issued.
+	TransportBinding []byte
 }
 
 // MaxConnectionIDs bounds both retained local aliases and peer spare IDs.
@@ -313,6 +321,13 @@ type SessionTicket struct {
 	CreatedAt          time.Time
 	ServerName         string
 	PeerCertificates   [][]byte
+	// ClientBinding is the digest of the client identity captured when the
+	// ticket was issued. A nil value marks a legacy ticket without binding
+	// metadata, which is accepted unless binding is explicitly required.
+	ClientBinding []byte
+	// TransportBinding additionally binds the ticket to the transport MTU at
+	// issuance. Nil keeps tickets compatible with stores that predate it.
+	TransportBinding []byte
 }
 
 // EarlyDataStatus tracks client offers and the server's acceptance decision.
@@ -324,3 +339,31 @@ const (
 	EarlyDataAccepted
 	EarlyDataRejected
 )
+
+// ClientBindingDigest returns the digest of a client identity bound to a
+// session ticket. Stable SHA-256 over the identity bytes lets issuers and
+// verifiers compare bindings across processes and serialized stores.
+func ClientBindingDigest(identity []byte) [sha256.Size]byte {
+	return sha256.Sum256(identity)
+}
+
+// TransportBindingDigest binds a client identity to the transport MTU observed
+// when the ticket was issued. Length-prefixing the identity keeps distinct
+// identity/MTU pairs from producing the same digest input.
+func TransportBindingDigest(identity []byte, mtu int) [sha256.Size]byte {
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(identity)))
+
+	var mtuBytes [8]byte
+	binary.BigEndian.PutUint64(mtuBytes[:], uint64(max(mtu, 0))) //nolint:gosec // Negative MTUs are normalized to zero.
+
+	digest := sha256.New()
+	_, _ = digest.Write(length[:])
+	_, _ = digest.Write(identity)
+	_, _ = digest.Write(mtuBytes[:])
+
+	var result [sha256.Size]byte
+	copy(result[:], digest.Sum(nil))
+
+	return result
+}

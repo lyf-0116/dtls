@@ -102,6 +102,8 @@ type dtlsConfig struct {
 	verifyConnection     func(*State) error
 	sessionStore         SessionStore
 	maxEarlyDataSize     uint32
+	requireTicketBinding bool
+	onTicketRejected     func(TicketRejectionReason, error)
 	getCertificate       func(*ClientHelloInfo) (*tls.Certificate, error)
 	getClientCertificate func(*CertificateRequestInfo) (*tls.Certificate, error)
 }
@@ -483,6 +485,45 @@ func WithSessionStore(store SessionStore, opts ...SessionOption) Option {
 // Use inside WithSessionStore.
 func WithMaxEarlyDataSize(size uint32) SessionOption {
 	return sessionOption(valueOption(func(c *dtlsConfig) *uint32 { return &c.maxEarlyDataSize }, size))
+}
+
+// TicketRejectionReason classifies why an offered session ticket could not be
+// used for resumption.
+type TicketRejectionReason = dtlsconfig.TicketRejectionReason
+
+// Session ticket rejection reasons reported by WithOnTicketRejected.
+const (
+	// TicketRejectedExpired means the ticket exceeded its advertised lifetime.
+	TicketRejectedExpired = dtlsconfig.TicketRejectedExpired
+	// TicketRejectedBindingMismatch means the ticket's client-identity or
+	// transport binding did not match the peer presenting it.
+	TicketRejectedBindingMismatch = dtlsconfig.TicketRejectedBindingMismatch
+	// TicketRejectedBindingRequired means a legacy ticket without binding
+	// metadata was presented while binding is required.
+	TicketRejectedBindingRequired = dtlsconfig.TicketRejectedBindingRequired
+)
+
+// WithRequireTicketBinding rejects session tickets that carry no
+// client-identity binding. New tickets bind to the transport address of the
+// authenticated peer; once enabled, clients presenting legacy unbound tickets
+// fall back to a full handshake. Use inside WithSessionStore.
+func WithRequireTicketBinding() SessionOption {
+	return sessionOption(func(c *dtlsConfig) error {
+		c.requireTicketBinding = true
+
+		return nil
+	})
+}
+
+// WithOnTicketRejected installs a callback that reports why an offered session
+// ticket could not resume a connection, distinguishing an expired ticket from
+// a reused or mismatched client binding. Use inside WithSessionStore.
+func WithOnTicketRejected(fn func(reason TicketRejectionReason, err error)) SessionOption {
+	return sessionOption(func(c *dtlsConfig) error {
+		c.onTicketRejected = fn
+
+		return nil
+	})
 }
 
 // WithSupportedProtocols sets the supported application protocols for ALPN.
@@ -913,6 +954,7 @@ func newHandshakeConfig(config *dtlsConfig, configValues connConfigValues, resum
 		LocalGetCertificate:           adaptGetCertificate(config.getCertificate),
 		LocalGetClientCertificate:     adaptGetClientCertificate(config.getClientCertificate),
 		InitialEpoch:                  0,
+		MTU:                           configValues.maximumTransmissionUnit,
 		ClientHelloMessageHook:        config.ClientHelloMessageHook,
 		ServerHelloMessageHook:        config.ServerHelloMessageHook,
 		CertificateRequestMessageHook: config.CertificateRequestMessageHook,
@@ -926,6 +968,8 @@ func newHandshakeConfig(config *dtlsConfig, configValues connConfigValues, resum
 		handshakeConfig.MinVersion = config.MinVersion
 	}
 	if config.sessionStore != nil {
+		handshakeConfig.RequireTicketBinding = config.requireTicketBinding
+		handshakeConfig.OnTicketRejected = config.onTicketRejected
 		handshakeConfig.GetSession = func(key []byte) (dtlsstate.Session, error) {
 			session, err := config.sessionStore.Get(key)
 
@@ -936,19 +980,32 @@ func newHandshakeConfig(config *dtlsConfig, configValues connConfigValues, resum
 		}
 		handshakeConfig.DelSession = config.sessionStore.Del
 		handshakeConfig.SetSessionTicket = func(key, id, secret, identity []byte, ticket dtlsstate.SessionTicket) error {
-			return config.sessionStore.Set(key, Session{ID: id, Secret: secret, IdentityHint: identity, Ticket: &ticket, Version: 1, IsClient: config.isClient})
+			return config.sessionStore.Set(key, Session{
+				ID: id, Secret: secret, IdentityHint: identity, Ticket: &ticket,
+				Version: SessionVersion2, IsClient: config.isClient,
+			})
 		}
-		handshakeConfig.GetSessionTicket = func(key []byte, serverName string) (*dtlsstate.PSK, error) {
+		handshakeConfig.GetSessionTicket = func(key []byte, serverName string, clientIdentity []byte) (*dtlsstate.PSK, error) {
 			session, err := config.sessionStore.Get(key)
 			if err != nil {
 				return nil, err
 			}
 
-			if session.Version != 1 || session.IsClient != config.isClient {
+			if session.Version == 0 || session.IsClient != config.isClient {
 				return nil, nil //nolint:nilnil // An ineligible cached ticket is a cache miss.
 			}
 
-			return session.ticketPSK(serverName, time.Now()), nil
+			psk, err := session.ticketPSK(serverName, time.Now())
+			if err != nil || psk == nil {
+				return psk, err
+			}
+			if err := sessionTicketBindingError(handshakeConfig, session, psk, clientIdentity); err != nil {
+				handshakeConfig.ReportTicketRejection(err)
+
+				return nil, nil //nolint:nilnil // Binding rejection falls back to a full handshake.
+			}
+
+			return psk, nil
 		}
 	}
 
